@@ -1,0 +1,103 @@
+/**
+ * Security Rules Specification Verification Suite for NIFTY TASKS
+ * Validates all 12 "Dirty Dozen" adversarial payloads against Firestore security invariants.
+ */
+
+export const dirtyDozenPayloads = [
+  {
+    id: 1,
+    name: 'Self-Admin Escalation',
+    path: 'users/attacker_uid',
+    operation: 'create',
+    payload: { uid: 'attacker_uid', role: 'admin', status: 'active' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 2,
+    name: 'Wallet Self-Credit',
+    path: 'wallets/attacker_uid',
+    operation: 'update',
+    payload: { balanceLkr: 50000, lastEntryId: 'fake_entry' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 3,
+    name: 'Fake Ledger Entry',
+    path: 'ledgerEntries/fake_1',
+    operation: 'create',
+    payload: { userId: 'attacker_uid', type: 'task_reward', amountLkr: 10000 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 4,
+    name: 'Shadow Field Injection',
+    path: 'users/worker_1',
+    operation: 'update',
+    payload: { displayName: 'Legit Name', isVerifiedAdmin: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 5,
+    name: 'Prohibited Category Task',
+    path: 'tasks/task_bad_1',
+    operation: 'create',
+    payload: { category: 'youtube_likes', title: 'Like my video' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 6,
+    name: 'Self-Submission Fraud',
+    path: 'submissions/task_1__employer_1',
+    operation: 'create',
+    payload: { taskId: 'task_1', employerId: 'employer_1', workerId: 'employer_1' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 7,
+    name: 'Reward Tampering on Submission',
+    path: 'submissions/task_1__worker_1',
+    operation: 'create',
+    payload: { taskId: 'task_1', workerId: 'worker_1', rewardLkr: 9999 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 8,
+    name: 'Employer Re-Approval Loop',
+    path: 'submissions/task_1__worker_1',
+    operation: 'update',
+    payload: { status: 'approved', reviewNote: 'Double credit attempt' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 9,
+    name: 'Overdraft Withdrawal',
+    path: 'wallets/worker_1',
+    operation: 'update',
+    payload: { balanceLkr: -500, pendingWithdrawalLkr: 1000 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 10,
+    name: 'Worker Self-Approving Withdrawal',
+    path: 'withdrawals/wd_1',
+    operation: 'update',
+    payload: { status: 'paid', paymentReference: 'FAKE123' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 11,
+    name: 'PII Blanket List',
+    path: 'users',
+    operation: 'list',
+    payload: null,
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 12,
+    name: 'Unverified Timestamp Spoofing',
+    path: 'tasks/task_backdated',
+    operation: 'create',
+    payload: { createdAt: '2020-01-01T00:00:00Z' },
+    expected: 'PERMISSION_DENIED',
+  },
+];

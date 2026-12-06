@@ -1,0 +1,689 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'fiver2125@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isSafeHttpUrl(val) {
+      return val is string && (
+        val == '' ||
+        (val.size() <= 500 && val.matches('^https?://[^\\s]+$'))
+      );
+    }
+
+    function getMinWithdrawalLkr(method) {
+      return (
+        exists(/databases/$(database)/documents/platformSettings/config) &&
+        'paymentMethodConfigs' in get(/databases/$(database)/documents/platformSettings/config).data &&
+        method in get(/databases/$(database)/documents/platformSettings/config).data.paymentMethodConfigs &&
+        get(/databases/$(database)/documents/platformSettings/config).data.paymentMethodConfigs[method].minWithdrawalLkr is number
+      )
+        ? get(/databases/$(database)/documents/platformSettings/config).data.paymentMethodConfigs[method].minWithdrawalLkr
+        : (exists(/databases/$(database)/documents/platformSettings/config)
+            ? get(/databases/$(database)/documents/platformSettings/config).data.minWithdrawalLkr
+            : 500);
+    }
+
+    function isPaymentMethodEnabled(method) {
+      return !(
+        exists(/databases/$(database)/documents/platformSettings/config) &&
+        'paymentMethodConfigs' in get(/databases/$(database)/documents/platformSettings/config).data &&
+        method in get(/databases/$(database)/documents/platformSettings/config).data.paymentMethodConfigs
+      ) || get(/databases/$(database)/documents/platformSettings/config).data.paymentMethodConfigs[method].enabled == true;
+    }
+
+    function isAllowedPayoutMethod(method) {
+      return method in [
+        'payoneer',
+        'faucetpay',
+        'skrill',
+        'paypal',
+        'binance_pay',
+        'perfect_money',
+        'usdt',
+        'btc',
+        'eth',
+        'ltc',
+        'doge',
+        'local_bank_transfer',
+        'ez_cash',
+        'mcash'
+      ];
+    }
+
+    function isValidPaymentDetailsMap(details) {
+      return details is map &&
+        details.size() >= 1 &&
+        details.size() <= 8 &&
+        details.keys().hasOnly([
+          'email',
+          'accountHolderName',
+          'customerId',
+          'usernameOrEmail',
+          'coin',
+          'network',
+          'payoutNote',
+          'payId',
+          'emailOrPhone',
+          'accountId',
+          'walletAddress',
+          'bankName',
+          'accountNumber',
+          'branch',
+          'swiftCode',
+          'mobileNumber'
+        ]);
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'addedAt']) &&
+        data.keys().hasOnly(['email', 'addedAt']) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 150 &&
+        data.addedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'preferredLang', 'district', 'bio', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'preferredLang', 'district', 'bio', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 150 &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80 &&
+        data.role in ['worker', 'employer'] &&
+        data.preferredLang in ['en', 'si'] &&
+        data.district is string && data.district.size() >= 2 && data.district.size() <= 60 &&
+        data.bio is string && data.bio.size() <= 400 &&
+        data.status in ['active', 'suspended'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWallet(data) {
+      return data.keys().hasAll(['userId', 'balanceLkr', 'pendingWithdrawalLkr', 'totalEarnedLkr', 'totalWithdrawnLkr', 'lastEntryId', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'balanceLkr', 'pendingWithdrawalLkr', 'totalEarnedLkr', 'totalWithdrawnLkr', 'lastEntryId', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        data.balanceLkr is number && data.balanceLkr >= 0 && data.balanceLkr <= 10000000 &&
+        data.pendingWithdrawalLkr is number && data.pendingWithdrawalLkr >= 0 && data.pendingWithdrawalLkr <= 10000000 &&
+        data.totalEarnedLkr is number && data.totalEarnedLkr >= 0 && data.totalEarnedLkr <= 50000000 &&
+        data.totalWithdrawnLkr is number && data.totalWithdrawnLkr >= 0 && data.totalWithdrawnLkr <= 50000000 &&
+        isValidId(data.lastEntryId) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentAccount(data) {
+      return data.keys().hasAll(['userId', 'method', 'label', 'isPreferred', 'details', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'method', 'label', 'isPreferred', 'details', 'createdAt', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        isAllowedPayoutMethod(data.method) &&
+        data.label is string && data.label.size() >= 3 && data.label.size() <= 100 &&
+        data.isPreferred is bool &&
+        isValidPaymentDetailsMap(data.details) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['employerId', 'employerName', 'title', 'category', 'description', 'instructions', 'proofType', 'rewardLkr', 'maxWorkers', 'approvedCount', 'budgetLkr', 'status', 'deadline', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['employerId', 'employerName', 'title', 'category', 'description', 'instructions', 'proofType', 'rewardLkr', 'maxWorkers', 'approvedCount', 'budgetLkr', 'status', 'deadline', 'createdAt', 'updatedAt']) &&
+        isValidId(data.employerId) &&
+        data.employerName is string && data.employerName.size() >= 2 && data.employerName.size() <= 80 &&
+        data.title is string && data.title.size() >= 5 && data.title.size() <= 120 &&
+        data.category in ['website_testing', 'surveys', 'research', 'data_collection', 'content_review', 'genuine_feedback'] &&
+        data.description is string && data.description.size() >= 20 && data.description.size() <= 1500 &&
+        data.instructions is string && data.instructions.size() >= 20 && data.instructions.size() <= 3000 &&
+        data.proofType in ['text', 'url', 'screenshot'] &&
+        data.rewardLkr is number && data.rewardLkr >= 25 && data.rewardLkr <= 50000 &&
+        data.maxWorkers is int && data.maxWorkers >= 1 && data.maxWorkers <= 500 &&
+        data.approvedCount is int && data.approvedCount >= 0 && data.approvedCount <= data.maxWorkers &&
+        data.budgetLkr is number && data.budgetLkr == data.rewardLkr * data.maxWorkers &&
+        data.status in ['active', 'paused', 'completed', 'removed'] &&
+        data.deadline is string && data.deadline.size() >= 8 && data.deadline.size() <= 30 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll(['taskId', 'taskTitle', 'employerId', 'workerId', 'workerName', 'proofType', 'proofText', 'proofUrl', 'rewardLkr', 'status', 'reviewNote', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['taskId', 'taskTitle', 'employerId', 'workerId', 'workerName', 'proofType', 'proofText', 'proofUrl', 'rewardLkr', 'status', 'reviewNote', 'createdAt', 'updatedAt']) &&
+        isValidId(data.taskId) &&
+        data.taskTitle is string && data.taskTitle.size() >= 5 && data.taskTitle.size() <= 120 &&
+        isValidId(data.employerId) &&
+        isValidId(data.workerId) &&
+        data.workerName is string && data.workerName.size() >= 2 && data.workerName.size() <= 80 &&
+        data.proofType in ['text', 'url', 'screenshot'] &&
+        data.proofText is string && data.proofText.size() <= 2000 &&
+        isSafeHttpUrl(data.proofUrl) &&
+        (data.proofText.size() >= 5 || data.proofUrl.size() >= 10) &&
+        data.rewardLkr is number && data.rewardLkr >= 25 && data.rewardLkr <= 50000 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.reviewNote is string && data.reviewNote.size() <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLedgerEntry(data) {
+      return data.keys().hasAll(['userId', 'type', 'amountLkr', 'description', 'submissionId', 'taskId', 'withdrawalId', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'type', 'amountLkr', 'description', 'submissionId', 'taskId', 'withdrawalId', 'createdBy', 'createdAt']) &&
+        isValidId(data.userId) &&
+        data.type in ['task_reward', 'withdrawal_hold', 'withdrawal_paid', 'withdrawal_refund', 'admin_adjustment'] &&
+        data.amountLkr is number && data.amountLkr != 0 && data.amountLkr >= -500000 && data.amountLkr <= 500000 &&
+        data.description is string && data.description.size() >= 3 && data.description.size() <= 200 &&
+        data.submissionId is string && data.submissionId.size() <= 128 &&
+        data.taskId is string && data.taskId.size() <= 128 &&
+        data.withdrawalId is string && data.withdrawalId.size() <= 128 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWithdrawal(data) {
+      return data.keys().hasAll(['userId', 'userName', 'amountLkr', 'payoutMethod', 'accountDetails', 'status', 'adminNote', 'paymentReference', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'userName', 'amountLkr', 'payoutMethod', 'accountDetails', 'paymentAccountId', 'paymentDetailsSnapshot', 'status', 'adminNote', 'paymentReference', 'createdAt', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 2 && data.userName.size() <= 80 &&
+        data.amountLkr is number && data.amountLkr >= 100 && data.amountLkr <= 100000 &&
+        (isAllowedPayoutMethod(data.payoutMethod) || data.payoutMethod in ['bank_transfer', 'frimi']) &&
+        data.accountDetails is string && data.accountDetails.size() >= 5 && data.accountDetails.size() <= 300 &&
+        (!('paymentAccountId' in data) || isValidId(data.paymentAccountId)) &&
+        (!('paymentDetailsSnapshot' in data) || isValidPaymentDetailsMap(data.paymentDetailsSnapshot)) &&
+        data.status in ['pending', 'approved', 'rejected', 'paid'] &&
+        data.adminNote is string && data.adminNote.size() <= 300 &&
+        data.paymentReference is string && data.paymentReference.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentAuditLog(data) {
+      return data.keys().hasAll(['action', 'adminUid', 'adminEmail', 'targetUserId', 'withdrawalId', 'payoutMethod', 'amountLkr', 'paymentReference', 'note', 'createdAt']) &&
+        data.keys().hasOnly(['action', 'adminUid', 'adminEmail', 'targetUserId', 'withdrawalId', 'payoutMethod', 'amountLkr', 'paymentReference', 'note', 'createdAt']) &&
+        data.action in ['withdrawal_approved', 'withdrawal_paid', 'withdrawal_rejected', 'wallet_adjustment', 'payment_settings_updated'] &&
+        isValidId(data.adminUid) &&
+        data.adminEmail is string && data.adminEmail.size() <= 150 &&
+        data.targetUserId is string && data.targetUserId.size() <= 128 &&
+        data.withdrawalId is string && data.withdrawalId.size() <= 128 &&
+        data.payoutMethod is string && data.payoutMethod.size() <= 60 &&
+        data.amountLkr is number && data.amountLkr >= -500000 && data.amountLkr <= 500000 &&
+        data.paymentReference is string && data.paymentReference.size() <= 120 &&
+        data.note is string && data.note.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['taskId', 'taskTitle', 'reporterId', 'reason', 'details', 'status', 'adminNote', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['taskId', 'taskTitle', 'reporterId', 'reason', 'details', 'status', 'adminNote', 'createdAt', 'updatedAt']) &&
+        isValidId(data.taskId) &&
+        data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 120 &&
+        isValidId(data.reporterId) &&
+        data.reason in ['fake_engagement', 'scam_or_phishing', 'unclear_instructions', 'underpaid_or_spam', 'other'] &&
+        data.details is string && data.details.size() >= 10 && data.details.size() <= 1000 &&
+        data.status in ['open', 'resolved', 'dismissed'] &&
+        data.adminNote is string && data.adminNote.size() <= 400 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformSettings(data) {
+      return data.keys().hasAll(['minWithdrawalLkr', 'enabledCategories', 'allowNewTasks', 'supportEmail', 'siteAnnouncementEn', 'siteAnnouncementSi', 'updatedAt']) &&
+        data.keys().hasOnly(['minWithdrawalLkr', 'enabledCategories', 'allowNewTasks', 'supportEmail', 'siteAnnouncementEn', 'siteAnnouncementSi', 'paymentMethodConfigs', 'updatedAt']) &&
+        data.minWithdrawalLkr is number && data.minWithdrawalLkr >= 100 && data.minWithdrawalLkr <= 100000 &&
+        data.enabledCategories is list && data.enabledCategories.size() >= 1 && data.enabledCategories.size() <= 6 &&
+        data.allowNewTasks is bool &&
+        data.supportEmail is string && data.supportEmail.size() >= 5 && data.supportEmail.size() <= 150 &&
+        data.siteAnnouncementEn is string && data.siteAnnouncementEn.size() <= 300 &&
+        data.siteAnnouncementSi is string && data.siteAnnouncementSi.size() <= 300 &&
+        (!('paymentMethodConfigs' in data) || (data.paymentMethodConfigs is map && data.paymentMethodConfigs.size() <= 20)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportMessage(data) {
+      return data.keys().hasAll(['userId', 'senderName', 'senderEmail', 'subject', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'senderName', 'senderEmail', 'subject', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80 &&
+        data.senderEmail is string && data.senderEmail.size() >= 5 && data.senderEmail.size() <= 150 &&
+        data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120 &&
+        data.message is string && data.message.size() >= 10 && data.message.size() <= 1500 &&
+        data.status in ['open', 'resolved'] &&
+        data.adminReply is string && data.adminReply.size() <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['recipientId', 'senderId', 'type', 'titleEn', 'titleSi', 'bodyEn', 'bodySi', 'relatedId', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['recipientId', 'senderId', 'type', 'titleEn', 'titleSi', 'bodyEn', 'bodySi', 'relatedId', 'read', 'createdAt']) &&
+        isValidId(data.recipientId) &&
+        isValidId(data.senderId) &&
+        data.type in ['submission_received', 'submission_submitted', 'submission_approved', 'submission_rejected', 'reward_credited', 'withdrawal_requested', 'withdrawal_approved', 'withdrawal_rejected', 'withdrawal_paid', 'support_reply'] &&
+        data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 120 &&
+        data.titleSi is string && data.titleSi.size() >= 1 && data.titleSi.size() <= 120 &&
+        data.bodyEn is string && data.bodyEn.size() >= 1 && data.bodyEn.size() <= 300 &&
+        data.bodySi is string && data.bodySi.size() >= 1 && data.bodySi.size() <= 300 &&
+        data.relatedId is string && data.relatedId.size() <= 128 &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // 4. Atomic Cross-Document Helpers
+    function isEmployerRewardWalletCredit(userId) {
+      return incoming().lastEntryId != existing().lastEntryId &&
+        incoming().lastEntryId.matches('^reward_[a-zA-Z0-9_\\-]+$') &&
+        !exists(/databases/$(database)/documents/ledgerEntries/$(incoming().lastEntryId)) &&
+        existsAfter(/databases/$(database)/documents/ledgerEntries/$(incoming().lastEntryId)) &&
+        getAfter(/databases/$(database)/documents/ledgerEntries/$(incoming().lastEntryId)).data.userId == userId &&
+        getAfter(/databases/$(database)/documents/ledgerEntries/$(incoming().lastEntryId)).data.type == 'task_reward' &&
+        getAfter(/databases/$(database)/documents/ledgerEntries/$(incoming().lastEntryId)).data.amountLkr > 0 &&
+        incoming().balanceLkr == existing().balanceLkr + getAfter(/databases/$(database)/documents/ledgerEntries/$(incoming().lastEntryId)).data.amountLkr &&
+        incoming().totalEarnedLkr == existing().totalEarnedLkr + getAfter(/databases/$(database)/documents/ledgerEntries/$(incoming().lastEntryId)).data.amountLkr &&
+        incoming().pendingWithdrawalLkr == existing().pendingWithdrawalLkr &&
+        incoming().totalWithdrawnLkr == existing().totalWithdrawnLkr &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['balanceLkr', 'totalEarnedLkr', 'lastEntryId', 'updatedAt']);
+    }
+
+    function isWorkerWithdrawalHold(userId) {
+      return isOwner(userId) &&
+        incoming().lastEntryId != existing().lastEntryId &&
+        incoming().lastEntryId.matches('^wd_[a-zA-Z0-9_\\-]+$') &&
+        !exists(/databases/$(database)/documents/withdrawals/$(incoming().lastEntryId)) &&
+        existsAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastEntryId)) &&
+        getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastEntryId)).data.userId == userId &&
+        getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastEntryId)).data.status == 'pending' &&
+        existing().balanceLkr >= getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastEntryId)).data.amountLkr &&
+        incoming().balanceLkr == existing().balanceLkr - getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastEntryId)).data.amountLkr &&
+        incoming().pendingWithdrawalLkr == existing().pendingWithdrawalLkr + getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastEntryId)).data.amountLkr &&
+        incoming().totalEarnedLkr == existing().totalEarnedLkr &&
+        incoming().totalWithdrawnLkr == existing().totalWithdrawnLkr &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['balanceLkr', 'pendingWithdrawalLkr', 'lastEntryId', 'updatedAt']);
+    }
+
+    function isEmployerRewardEntryCreate(entryId) {
+      return incoming().type == 'task_reward' &&
+        isValidId(incoming().submissionId) &&
+        entryId == 'reward_' + incoming().submissionId &&
+        exists(/databases/$(database)/documents/submissions/$(incoming().submissionId)) &&
+        get(/databases/$(database)/documents/submissions/$(incoming().submissionId)).data.employerId == request.auth.uid &&
+        get(/databases/$(database)/documents/submissions/$(incoming().submissionId)).data.status == 'pending' &&
+        getAfter(/databases/$(database)/documents/submissions/$(incoming().submissionId)).data.status == 'approved' &&
+        incoming().userId == get(/databases/$(database)/documents/submissions/$(incoming().submissionId)).data.workerId &&
+        incoming().amountLkr == get(/databases/$(database)/documents/submissions/$(incoming().submissionId)).data.rewardLkr;
+    }
+
+    function isWorkerWithdrawalHoldEntryCreate(entryId) {
+      return incoming().type == 'withdrawal_hold' &&
+        incoming().userId == request.auth.uid &&
+        isValidId(incoming().withdrawalId) &&
+        entryId == 'hold_' + incoming().withdrawalId &&
+        !exists(/databases/$(database)/documents/withdrawals/$(incoming().withdrawalId)) &&
+        existsAfter(/databases/$(database)/documents/withdrawals/$(incoming().withdrawalId)) &&
+        getAfter(/databases/$(database)/documents/withdrawals/$(incoming().withdrawalId)).data.userId == request.auth.uid &&
+        incoming().amountLkr == -getAfter(/databases/$(database)/documents/withdrawals/$(incoming().withdrawalId)).data.amountLkr;
+    }
+
+    // 5. Collection Match Blocks
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(userId) && isValidAdminUser(incoming());
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(userId) && isValidUserProfile(incoming()) &&
+        isOwner(userId) &&
+        incoming().uid == userId &&
+        incoming().role in ['worker', 'employer'] &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(userId) && isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'preferredLang', 'district', 'bio', 'status', 'updatedAt'])) ||
+          (isOwner(userId) &&
+            existing().status == 'active' &&
+            incoming().status == existing().status &&
+            incoming().email == existing().email &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLang', 'district', 'bio', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /wallets/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(userId) && isValidWallet(incoming()) &&
+        isOwner(userId) &&
+        incoming().userId == userId &&
+        incoming().balanceLkr == 0 &&
+        incoming().pendingWithdrawalLkr == 0 &&
+        incoming().totalEarnedLkr == 0 &&
+        incoming().totalWithdrawnLkr == 0 &&
+        incoming().lastEntryId == 'init' &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(userId) && isValidWallet(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['balanceLkr', 'pendingWithdrawalLkr', 'totalEarnedLkr', 'totalWithdrawnLkr', 'lastEntryId', 'updatedAt'])) ||
+          isEmployerRewardWalletCredit(userId) ||
+          isWorkerWithdrawalHold(userId)
+        );
+      allow delete: if false;
+    }
+
+    match /paymentAccounts/{accountId} {
+      allow get: if isValidId(accountId) && isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(accountId) && isValidPaymentAccount(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(accountId) && isValidPaymentAccount(incoming()) &&
+        (isOwner(existing().userId) || isAdmin()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['method', 'label', 'isPreferred', 'details', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(accountId) && (
+        isOwner(existing().userId) || isAdmin()
+      );
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && (
+        existing().status == 'active' ||
+        (isSignedIn() && (existing().employerId == request.auth.uid || isAdmin()))
+      );
+      allow list: if resource.data.status == 'active' ||
+        (isSignedIn() && (resource.data.employerId == request.auth.uid || isAdmin()));
+      allow create: if isVerifiedUser() && isValidId(taskId) && isValidTask(incoming()) &&
+        incoming().employerId == request.auth.uid &&
+        incoming().approvedCount == 0 &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'employer' &&
+        (!exists(/databases/$(database)/documents/platformSettings/config) || (
+          get(/databases/$(database)/documents/platformSettings/config).data.allowNewTasks == true &&
+          incoming().category in get(/databases/$(database)/documents/platformSettings/config).data.enabledCategories
+        ));
+      allow update: if isVerifiedUser() && isValidId(taskId) && isValidTask(incoming()) &&
+        incoming().employerId == existing().employerId &&
+        incoming().rewardLkr == existing().rewardLkr &&
+        incoming().maxWorkers == existing().maxWorkers &&
+        incoming().budgetLkr == existing().budgetLkr &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'description', 'instructions', 'proofType', 'status', 'deadline', 'approvedCount', 'updatedAt'])) ||
+          (existing().employerId == request.auth.uid &&
+            existing().status in ['active', 'paused'] &&
+            incoming().status in ['active', 'paused'] &&
+            incoming().approvedCount == existing().approvedCount &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'instructions', 'status', 'deadline', 'updatedAt'])) ||
+          (existing().employerId == request.auth.uid &&
+            existing().status in ['active', 'paused'] &&
+            incoming().approvedCount == existing().approvedCount + 1 &&
+            incoming().status in ['active', 'completed'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['approvedCount', 'status', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(taskId);
+    }
+
+    match /submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isSignedIn() && (
+        existing().workerId == request.auth.uid ||
+        existing().employerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.workerId == request.auth.uid ||
+        resource.data.employerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(submissionId) && isValidSubmission(incoming()) &&
+        submissionId == incoming().taskId + '__' + request.auth.uid &&
+        incoming().workerId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().reviewNote == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'worker' &&
+        exists(/databases/$(database)/documents/tasks/$(incoming().taskId)) &&
+        get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.status == 'active' &&
+        get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.employerId == incoming().employerId &&
+        get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.employerId != request.auth.uid &&
+        get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.proofType == incoming().proofType &&
+        get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.rewardLkr == incoming().rewardLkr &&
+        get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.approvedCount < get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.maxWorkers;
+      allow update: if isVerifiedUser() && isValidId(submissionId) && isValidSubmission(incoming()) &&
+        incoming().taskId == existing().taskId &&
+        incoming().workerId == existing().workerId &&
+        incoming().employerId == existing().employerId &&
+        incoming().rewardLkr == existing().rewardLkr &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() &&
+            existing().status == 'pending' &&
+            incoming().status in ['approved', 'rejected'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewNote', 'updatedAt'])) ||
+          (existing().employerId == request.auth.uid &&
+            existing().workerId != request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status in ['approved', 'rejected'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewNote', 'updatedAt']) &&
+            (incoming().status == 'rejected' || (
+              existsAfter(/databases/$(database)/documents/ledgerEntries/$(('reward_' + submissionId))) &&
+              getAfter(/databases/$(database)/documents/tasks/$(existing().taskId)).data.approvedCount == get(/databases/$(database)/documents/tasks/$(existing().taskId)).data.approvedCount + 1
+            )))
+        );
+      allow delete: if isAdmin() && isValidId(submissionId);
+    }
+
+    match /ledgerEntries/{entryId} {
+      allow get: if isValidId(entryId) && isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(entryId) && isValidLedgerEntry(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time && (
+          isAdmin() ||
+          isEmployerRewardEntryCreate(entryId) ||
+          isWorkerWithdrawalHoldEntryCreate(entryId)
+        );
+      allow update, delete: if false;
+    }
+
+    match /withdrawals/{withdrawalId} {
+      allow get: if isValidId(withdrawalId) && isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(withdrawalId) && isValidWithdrawal(incoming()) &&
+        withdrawalId.matches('^wd_[a-zA-Z0-9_\\-]+$') &&
+        incoming().userId == request.auth.uid &&
+        isAllowedPayoutMethod(incoming().payoutMethod) &&
+        isPaymentMethodEnabled(incoming().payoutMethod) &&
+        incoming().amountLkr >= getMinWithdrawalLkr(incoming().payoutMethod) &&
+        (!('paymentAccountId' in incoming()) || (
+          exists(/databases/$(database)/documents/paymentAccounts/$(incoming().paymentAccountId)) &&
+          get(/databases/$(database)/documents/paymentAccounts/$(incoming().paymentAccountId)).data.userId == request.auth.uid
+        )) &&
+        incoming().status == 'pending' &&
+        incoming().adminNote == '' &&
+        incoming().paymentReference == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastEntryId == withdrawalId &&
+        existsAfter(/databases/$(database)/documents/ledgerEntries/$(('hold_' + withdrawalId)));
+      allow update: if isAdmin() && isValidId(withdrawalId) && isValidWithdrawal(incoming()) &&
+        existing().status in ['pending', 'approved'] &&
+        (
+          (existing().status == 'pending' && incoming().status in ['approved', 'rejected', 'paid']) ||
+          (existing().status == 'approved' && incoming().status in ['rejected', 'paid'])
+        ) &&
+        incoming().userId == existing().userId &&
+        incoming().amountLkr == existing().amountLkr &&
+        incoming().payoutMethod == existing().payoutMethod &&
+        incoming().accountDetails == existing().accountDetails &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'paymentReference', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /paymentAuditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidPaymentAuditLog(incoming()) &&
+        incoming().adminUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (
+        existing().reporterId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.reporterId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(reportId) && isValidReport(incoming()) &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().adminNote == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/tasks/$(incoming().taskId));
+      allow update: if isAdmin() && isValidId(reportId) && isValidReport(incoming()) &&
+        incoming().reporterId == existing().reporterId &&
+        incoming().taskId == existing().taskId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    match /platformSettings/{docId} {
+      allow get: if docId == 'config' || isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && docId == 'config' &&
+        isValidPlatformSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /supportMessages/{messageId} {
+      allow get: if isValidId(messageId) && isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(messageId) && isValidSupportMessage(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().adminReply == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(messageId) && isValidSupportMessage(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().subject == existing().subject &&
+        incoming().message == existing().message &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(messageId);
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (
+        existing().recipientId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.recipientId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(notificationId) && isValidNotification(incoming()) &&
+        incoming().senderId == request.auth.uid &&
+        incoming().read == false &&
+        incoming().createdAt == request.time && (
+          isAdmin() ||
+          incoming().recipientId == request.auth.uid ||
+          (
+            isValidId(incoming().relatedId) &&
+            exists(/databases/$(database)/documents/submissions/$(incoming().relatedId)) &&
+            (
+              get(/databases/$(database)/documents/submissions/$(incoming().relatedId)).data.employerId == request.auth.uid ||
+              get(/databases/$(database)/documents/submissions/$(incoming().relatedId)).data.workerId == request.auth.uid
+            )
+          )
+        );
+      allow update: if isSignedIn() && isValidId(notificationId) &&
+        existing().recipientId == request.auth.uid &&
+        incoming().recipientId == existing().recipientId &&
+        incoming().senderId == existing().senderId &&
+        incoming().type == existing().type &&
+        incoming().titleEn == existing().titleEn &&
+        incoming().titleSi == existing().titleSi &&
+        incoming().bodyEn == existing().bodyEn &&
+        incoming().bodySi == existing().bodySi &&
+        incoming().relatedId == existing().relatedId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().read == true &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isSignedIn() && isValidId(notificationId) && (
+        existing().recipientId == request.auth.uid || isAdmin()
+      );
+    }
+  }
+}

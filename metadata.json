@@ -1,0 +1,6 @@
+{
+  "name": "NIFTY TASKS",
+  "description": "Sri Lankan microtask marketplace for website testing, surveys, research, data collection, content review, and genuine feedback in LKR.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
